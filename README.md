@@ -49,9 +49,7 @@ New API 在渠道配置里声明适配策略，通过头透传：
 | 头 | 必填 | 说明 |
 |---|---|---|
 | `X-Upstream-Url` | 是 | 上游完整端点，如 `https://api.vendor-x.com/v2/text2img` |
-| `X-Script` | 三选一 | 内联脚本源码，换行写作字面量 `\n` |
-| `X-Script-64` | 三选一 | 源码的 base64（避免 `\n` 转义混乱） |
-| `X-Script-Ref` | 三选一 | 命名引用 `vendor_y/mj@v1.3`，或 https URL |
+| `X-Script-Ref` | 是 | 内置脚本引用 `vendor_y/mj@v1.3`（解析顺序：`SCRIPT_OVERLAY_DIRS` → `SCRIPT_REF_DIR`）。**没有内联源码头**：`X-Script` / `X-Script-64` 已于 2026-11-27 移除，发送即 400 |
 | `Authorization` | 否 | **上游厂商**凭证，原样透传，不用于本服务鉴权 |
 | `X-Upstream-Method` | 否 | 默认 `POST` |
 | `X-Upstream-Proxy` | 否 | 本渠道单独走出的 HTTP 代理，如 `http://127.0.0.1:3128`。覆盖**除素材下载外**的所有出站（引擎代发 + 脚本经 `ctx.http` 的调用）；`UPSTREAM_PROXY_BYPASS_HOSTS` 里的 host 除外（把它当"出口够不着"的名单：内网/回环服务、或任何不该走付费出口的目标）。**空＝任意 host**（`UPSTREAM_PROXY_ALLOWLIST` 是**限制**不是开关：设了值则只放行清单内的 host，off-list 仍在调上游之前 400）。**不支持 SOCKS**（`socks5://` 被明确拒绝）——需要换出口时请提供 **HTTP** 代理。**部署级默认**见 `UPSTREAM_PROXY_DEFAULT`（头缺省时生效、头有值则头赢；裸值 `none` = 该渠道显式直连，免受默认代理影响） |
@@ -71,7 +69,7 @@ New API 在渠道配置里声明适配策略，通过头透传：
 > adapter **不解读内容**（原样交给脚本的 `ctx.options`）；值在**启动时校验**，格式不合法则
 > 拒绝启动而非每个请求 400。
 
-这 16 个头在代码里由 `adapter/main.py::channel_contract` 用 `Header()` 声明：因此 `/docs`
+这 13 个头在代码里由 `adapter/main.py::channel_contract` 用 `Header()` 声明：因此 `/docs`
 可以直接填写试调，契约表不会再与实现漂移。全部声明为**可选**是有意为之——缺失的头仍由
 `channel.py` 报 `channel_config_error`（400，OpenAI 错误体），而不是被 FastAPI 拦成 422。
 
@@ -93,17 +91,18 @@ host——写成"排除"却什么都没排除）；**空清单＝一个都不豁
 ⚠️ **它不负责上传**：对象存储上传与**素材下载**（`ctx.download_image` / `image_bytes`）都由
 **构造**决定直连——存储客户端与 `ctx.download_http` 都不带代理视图，不读这份清单。
 
-最小形态示例：
+最小形态示例（脚本必须在 store 里，内置的 `openai/images@v1` 直接可用）：
 
-```json
-{
-  "X-Upstream-Url": "https://api.vendor-x.com/v2/text2img",
-  "Authorization": "Bearer <vendor-key>",
-  "X-Script": "async def transform(ctx, payload, phase):\n    if phase == 'request':\n        return {'desc': payload['prompt']}\n    return {'data': [{'url': payload['img']}]}"
-}
+```bash
+curl -s -X POST localhost:8080/v1/images/generations \
+  -H "Content-Type: application/json" \
+  -H "X-Upstream-Url: https://api.openai.com/v1/images/generations" \
+  -H "X-Script-Ref: openai/images@v1" \
+  -H "Authorization: Bearer $OPENAI_API_KEY" \
+  -d '{"model":"gpt-image-2","prompt":"a red fox","size":"1024x1024"}'
 ```
 
-请求链路：取 `X-Upstream-Url` + 脚本 + `Authorization` → `transform(phase='request')` 转请求体 → 带凭证调上游 → `transform(phase='response')` 转响应体 → 返回客户端。
+请求链路：取 `X-Upstream-Url` + store 里的脚本 + `Authorization` → `transform(phase='request')` 转请求体 → 带凭证调上游 → `transform(phase='response')` 转响应体 → 返回客户端。
 
 ### 模型映射（`X-Model-Map`）
 
@@ -233,17 +232,27 @@ return {"prompt": "blend", "n": "2"}   # 这些成为 multipart 文本字段
 
 ## 安全模型
 
-从请求头注入 Python 源码本质上是**受控的远程代码执行**，因此有三道防线，全部默认开启：
+**脚本只有一个来源：`X-Script-Ref` 指向的 store。** 请求头里的源码（`X-Script` / `X-Script-64`）
+与远程 https 引用已于 2026-11-27 整体移除——两者都是「执行调用方写的代码」，而本服务不做准入
+鉴权（见下），等价于公网 RCE。2026-11-10 的入侵正是用 `X-Script` 在容器里落下 C2 客户端，
+再拿容器环境变量里的真实密钥横向。**这不是配置问题，所以不再留开关**：没有
+`ALLOW_INLINE_SCRIPT`，发了旧的内联头会直接 400 并指明改用 `X-Script-Ref`。
 
-1. **来源策略**：生产建议 `ALLOW_INLINE_SCRIPT=false` + `SCRIPT_SHA256_ALLOWLIST=<hash1,hash2>`，只放行审核过的脚本；远程 URL 引用默认关闭。
+剩下的防线：
+
+1. **来源策略**：脚本只能来自 `SCRIPT_OVERLAY_DIRS`（只读挂载，运维热修）与镜像内
+   `SCRIPT_REF_DIR`；`SCRIPT_SHA256_ALLOWLIST` 非空时只放行清单内的哈希。
 2. **AST 沙箱**：白名单 stdlib 导入；禁 `exec/eval/open/getattr/setattr` 等及一切 dunder 访问，堵死 `().__class__` 逃逸族。
 3. **受限 builtins**：编译后在无文件/网络/import 能力的命名空间执行；基础设施只能通过 `ctx` 触达。
 
 服务自身**不设准入门**：鉴权就是调用方透传给上游的 `Authorization`，适配器不持有任何凭据
 （2026-09-22 起原 `X-Adapter-Key` 准入机制已整体拆除）。因此**暴露面完全由网络边界兜住**——
-本服务只应部署在内网/防火墙之后；任何能直达端口的人都可以执行 `X-Script`、指定 `X-Upstream-Url`。
+本服务只应部署在内网/防火墙之后；任何能直达端口的人仍可指定 `X-Upstream-Url`、改写模型名，
+只是**没有代码执行入口**了。
 
-`X-Upstream-Url` 与 `ctx.download_image` 均过 SSRF 校验（scheme/host/私网段策略，`UPSTREAM_ALLOW_PRIVATE_NETWORK=false` 时拒绝内网目标）。
+`X-Upstream-Url` 与 `ctx.download_image` 均过 SSRF 校验（scheme/host/私网段策略）。
+`UPSTREAM_ALLOW_PRIVATE_NETWORK` **默认 false**（2026-11-27 从 true 收紧）：
+不显式打开时，回环与私网目标在调上游之前就被拒。
 
 注意校验**只在 URL 分支生效**：客户端内联图（data URI / 裸 base64）由 `ctx` 本地解码，不经过 `UPSTREAM_HOST_SET` 白名单——这是正确行为（没有出站请求），但别把 host 白名单理解成「约束了所有图片入参」。
 
@@ -254,7 +263,7 @@ return {"prompt": "blend", "n": "2"}   # 这些成为 multipart 文本字段
 /Users/betterme/.workbuddy/binaries/python/versions/3.13.12/bin/python3 -m venv .venv
 .venv/bin/pip install -r requirements.txt
 
-# 测试（1250 项）
+# 测试（1483 项；Windows 上 2 项因符号链接权限/本机 logfire 版本失败，与代码无关）
 .venv/bin/python -m pytest tests/ -q
 
 # 启动
@@ -433,12 +442,11 @@ manifest 三渠道都定义了它。降级还会开一个 `script_ref_fallback` 
 > 两者不一致时**一律以 `.env` 为准**。
 
 ```bash
-ALLOW_INLINE_SCRIPT=true         # 生产置 false
 SCRIPT_SHA256_ALLOWLIST=         # 逗号分隔的脚本哈希白名单
 SCRIPT_REF_DIR=./script_store    # 命名引用的默认目录（镜像内置）
 SCRIPT_OVERLAY_DIRS=             # 逗号分隔的只读挂载目录，优先于上一项
 SCRIPT_PIN_MANIFEST_DIGESTS=false # true = 按 manifest 的 sha256 强校验脚本
-UPSTREAM_ALLOW_PRIVATE_NETWORK=true  # 生产置 false（SSRF）
+UPSTREAM_ALLOW_PRIVATE_NETWORK=false # 默认拒绝内网/回环上游（SSRF）；本地开发才置 true
 UPSTREAM_HOST_ALLOWLIST=         # 逗号分隔的上游主机白名单
 REDIS_URL=                       # 空 = 内存降级
 STORAGE_BACKEND=minio            # 对象存储后端：minio（预签名，会过期）| fal（公网长期，需 fal extra）

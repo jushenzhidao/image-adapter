@@ -13,10 +13,9 @@ per-deployment decision, and a knob whose only two positions are "protect keys"
 and "do not" does not need an environment variable.
 
 **Request headers are never captured, and turning it on is refused.** The
-channel contract carries ``Authorization`` (the upstream vendor's credential),
-``X-Auth-Emit`` (where the credential goes -- and it may name *any* header,
-e.g. ``x-goog-api-key``) and
-``X-Script`` (executable Python source). ``init_logfire`` raises if
+channel contract carries ``Authorization`` (the upstream vendor's credential)
+and ``X-Auth-Emit`` (where the credential goes -- and it may name *any*
+header, e.g. ``x-goog-api-key``). ``init_logfire`` raises if
 ``capture_headers`` is on: a fixed name list cannot cover a header name the
 control plane picks per channel, and a service that starts is a service nobody
 re-reads the startup log of.
@@ -227,7 +226,7 @@ def init_logfire(app: FastAPI, settings: Settings) -> None:
     if settings.logfire_capture_headers:
         raise ValueError(
             "LOGFIRE_CAPTURE_HEADERS=true is refused: Authorization "
-            "and X-Script would leave in clear text, and "
+            "would leave in clear text, and "
             "X-Auth-Emit names the credential header per channel, so no fixed "
             "redaction list can cover it. Write a reviewed redaction set in "
             "adapter/logfire_setup.py first."

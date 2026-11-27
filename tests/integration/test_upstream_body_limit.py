@@ -38,11 +38,13 @@ SCRIPT = (
 
 
 @pytest.fixture
-def settings() -> Settings:
+def settings(tmp_path) -> Settings:
     """Overrides the shared fixture to shrink the cap to something reachable."""
+    overlay = tmp_path / "script_overlay"
+    overlay.mkdir()
     return Settings(
         environment="dev",
-        allow_inline_script=True,
+        script_overlay_dirs=str(overlay),
         upstream_allow_private_network=True,
         redis_url="",
         minio_endpoint="",

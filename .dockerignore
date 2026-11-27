@@ -1,0 +1,33 @@
+# Build-context hygiene. The image needs adapter/, script_store/,
+# requirements.txt, gunicorn.conf.py and tools/token_service.py -- everything
+# below is either rebuilt, mounted at run time, or a local artefact.
+#
+# .env is excluded on purpose and never copied: the deployment supplies it
+# through compose, so a stray local file cannot bake credentials into a layer.
+.git
+.github
+.idea
+.vscode
+.venv
+venv
+__pycache__
+**/__pycache__
+*.py[cod]
+.pytest_cache
+.mypy_cache
+.ruff_cache
+.coverage
+htmlcov
+tests
+docs
+_tmp
+outputs
+reports
+mock_upstream
+*.log
+.env
+.env.*
+!.env.example
+Dockerfile
+docker-compose.yml
+README.md

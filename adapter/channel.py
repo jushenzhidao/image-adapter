@@ -5,9 +5,7 @@ declares only how to talk to that endpoint:
 
   X-Upstream-Url   https://api.vendor-x.com/v2/text2img   (required)
   X-Upstream-Proxy http://127.0.0.1:3128    outbound proxy, this channel only
-  X-Script         inline source, literal \\n as separator (one of three)
-  X-Script-64      base64 of the source                   (one of three)
-  X-Script-Ref     vendor_y/mj@v1.3 or https://.../mj.py  (one of three)
+  X-Script-Ref     vendor_y/mj@v1.3        built-in or overlay store ref
   Authorization    upstream credential, passed through
   X-Upstream-Method  default POST
   X-Auth-Emit      header:X-API-Key:Bearer
@@ -25,7 +23,6 @@ declares only how to talk to that endpoint:
 from __future__ import annotations
 
 import json
-import re
 from dataclasses import dataclass, field
 from functools import lru_cache
 
@@ -40,8 +37,11 @@ from adapter.urlguard import check_proxy_url, check_url
 H_URL = "x-upstream-url"
 H_METHOD = "x-upstream-method"
 H_PROXY = "x-upstream-proxy"
-H_SCRIPT = "x-script"
-H_SCRIPT_64 = "x-script-64"
+#: Removed 2026-11-27. Kept as a tuple -- not as ``H_*`` constants -- so the
+#: contract test (tests/unit/test_channel_headers_contract.py) does not read
+#: them as headers the parser still accepts. They exist only to refuse a channel
+#: that has not migrated, by name and with the replacement spelled out.
+LEGACY_INLINE_HEADERS = ("x-script", "x-script-64")
 H_SCRIPT_REF = "x-script-ref"
 H_SCRIPT_SHA = "x-script-sha256"
 H_AUTH_EMIT = "x-auth-emit"
@@ -140,9 +140,7 @@ class ChannelSpec:
 
     upstream_url: str
     method: str = "POST"
-    inline_script: str | None = None
-    script_b64: str | None = None
-    script_ref: str | None = None
+    script_ref: str = ""
     script_sha256: str | None = None
     upstream_key: str = ""
     # Its own header rather than a key in `options`: how the adapter reaches
@@ -164,33 +162,6 @@ class ChannelSpec:
     @property
     def stage_urls(self) -> dict[str, str]:
         return self.stages.urls
-
-
-#: The four escapes X-Script defines. Anything else following a backslash keeps
-#: both characters, so a sequence the format does not define survives into the
-#: source unchanged rather than being silently eaten.
-_UNESCAPES = {"n": "\n", "t": "\t", "r": "\r", "\\": "\\"}
-_ESCAPE_RE = re.compile(r"\\(.)")
-
-
-def _unescape_inline(raw: str) -> str:
-    r"""Turns a single-line header value back into Python source.
-
-    HTTP forbids bare newlines in header values, so X-Script carries the two
-    characters backslash-n where a line break belongs. Tabs and carriage
-    returns get the same treatment; a literal backslash is written \\.
-
-    One regex pass instead of a character loop: the loop measured 0.345 ms on
-    an 8 KiB script against 0.026 ms here, and this runs on the event loop
-    before any handler work starts. The dot does not match a newline, so a
-    trailing lone backslash is left as-is -- which is what the loop did too.
-    """
-
-    def replace(match: re.Match[str]) -> str:
-        char = match.group(1)
-        return _UNESCAPES.get(char, "\\" + char)
-
-    return _ESCAPE_RE.sub(replace, raw)
 
 
 def _object_without_repeats(pairs: list[tuple[str, object]]) -> dict:
@@ -217,15 +188,6 @@ def _object_without_repeats(pairs: list[tuple[str, object]]) -> dict:
             )
         seen[key] = value
     return seen
-
-
-def _first_present(headers, *names: str) -> tuple[str | None, str | None]:
-    """Returns (header_name, value) for the first name that carries a value."""
-    for name in names:
-        value = headers.get(name)
-        if value is not None and value.strip():
-            return name, value
-    return None, None
 
 
 @lru_cache(maxsize=8)
@@ -313,21 +275,29 @@ def parse_channel(headers, settings: Settings) -> ChannelSpec:
             else ProxyPlan()
         )
 
-    source_name, _ = _first_present(headers, H_SCRIPT, H_SCRIPT_64, H_SCRIPT_REF)
-    if source_name is None:
-        raise ChannelConfigError(
-            "One of X-Script, X-Script-64 or X-Script-Ref is required", "X-Script"
-        )
-    provided = [
-        n for n in (H_SCRIPT, H_SCRIPT_64, H_SCRIPT_REF) if (headers.get(n) or "").strip()
+    # Header-supplied source is gone, deliberately and without a switch. It was
+    # arbitrary Python executed in-process, reachable by anyone who could call
+    # this port -- the entry the 2026-11-10 incident used. A channel still
+    # sending it is told what replaced it, by name, rather than being let
+    # through on a fallback.
+    sent_removed = [
+        name for name in LEGACY_INLINE_HEADERS if (headers.get(name) or "").strip()
     ]
-    if len(provided) > 1:
+    if sent_removed:
         raise ChannelConfigError(
-            "Provide exactly one of X-Script, X-Script-64 or X-Script-Ref", "X-Script"
+            "Inline scripts were removed (X-Script / X-Script-64 no longer "
+            "execute). Send X-Script-Ref with a built-in script instead: "
+            "google/images@v1 or openai/images@v1",
+            "X-Script-Ref",
         )
 
-    inline_raw = (headers.get(H_SCRIPT) or "").strip()
-    inline_script = _unescape_inline(inline_raw) if inline_raw else None
+    script_ref = (headers.get(H_SCRIPT_REF) or "").strip()
+    if not script_ref:
+        raise ChannelConfigError(
+            "X-Script-Ref is required: name a built-in script, e.g. "
+            "google/images@v1 or openai/images@v1",
+            "X-Script-Ref",
+        )
 
     auth_raw = (headers.get(H_AUTH_EMIT) or "").strip()
     auth = AuthEmit.parse(auth_raw) if auth_raw else AuthEmit()
@@ -364,10 +334,9 @@ def parse_channel(headers, settings: Settings) -> ChannelSpec:
     # and `options` is the script's bag. Declaring it separately keeps that
     # boundary literal, and it is validated here instead of being left to a
     # script: a channel configuration mistake has to fail before the request
-    # reaches an upstream, and every script -- the inline drafts included -- gets
-    # the mapping for free. What a script does with the resolved model is still
-    # its own business; the framework only supplies the answer
-    # (adapter/modelmap.py).
+    # reaches an upstream, and every script gets the mapping for free. What a
+    # script does with the resolved model is still its own business; the
+    # framework only supplies the answer (adapter/modelmap.py).
     if LEGACY_MODEL_MAP_KEY in options:
         # Refused rather than ignored, and refused by name. A channel still
         # carrying the old key would send a model nobody rewrote, and reaching
@@ -392,9 +361,7 @@ def parse_channel(headers, settings: Settings) -> ChannelSpec:
     return ChannelSpec(
         upstream_url=upstream_url,
         method=method,
-        inline_script=inline_script,
-        script_b64=(headers.get(H_SCRIPT_64) or "").strip() or None,
-        script_ref=(headers.get(H_SCRIPT_REF) or "").strip() or None,
+        script_ref=script_ref,
         script_sha256=sha,
         upstream_key=upstream_key,
         proxy=proxy,

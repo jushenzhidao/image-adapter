@@ -105,6 +105,7 @@ def test_known_models_lists_the_shipped_ones():
     assert known_models("google", REPO_ROOTS) == (
         "gemini-2.5-flash-image",
         "gemini-3-pro-image",
+        "gemini-3-pro-image-preview",
         "gemini-3.1-flash-image",
         "gemini-3.1-flash-image-preview",
         "gemini-3.1-flash-lite-image",

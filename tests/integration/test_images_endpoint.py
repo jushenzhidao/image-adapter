@@ -51,7 +51,7 @@ def test_images_bad_response_format_is_normalised_rather_than_refused(
 
 def test_images_requires_script_header(client, channel_headers):
     headers = channel_headers(IMAGES_SCRIPT, FAKE_UPSTREAM)
-    headers.pop("X-Script")
+    headers.pop("X-Script-Ref")
     resp = client.post(
         "/v1/images/generations", headers=headers, json={"prompt": "cat"}
     )
@@ -59,11 +59,14 @@ def test_images_requires_script_header(client, channel_headers):
     assert resp.json()["error"]["code"] == "channel_config_error"
 
 
-def test_images_rejects_two_script_sources(client, channel_headers):
+def test_images_refuses_the_removed_inline_header(client, channel_headers):
+    """X-Script was removed, not deprecated: a channel still sending it is told
+    so by name instead of being run."""
     headers = channel_headers(IMAGES_SCRIPT, FAKE_UPSTREAM)
-    headers["X-Script-Ref"] = "vendor/x@v1"
+    headers["X-Script"] = "async def transform(ctx, payload, phase):\\n    pass"
     resp = client.post(
         "/v1/images/generations", headers=headers, json={"prompt": "cat"}
     )
     assert resp.status_code == 400
     assert resp.json()["error"]["code"] == "channel_config_error"
+    assert "X-Script-Ref" in resp.json()["error"]["message"]

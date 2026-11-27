@@ -38,7 +38,6 @@ def settings() -> Settings:
     """Overrides the shared fixture to shrink the ceiling to something reachable."""
     return Settings(
         environment="dev",
-        allow_inline_script=True,
         upstream_allow_private_network=True,
         redis_url="",
         minio_endpoint="",

@@ -14,10 +14,11 @@ belongs to the script.
 
 from __future__ import annotations
 
-import base64
+import hashlib
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
@@ -133,11 +134,20 @@ def _script(answer: bool) -> str:
     )
 
 
-def _post(client, upstream_url: str, image: str, script: str):
-    encoded = base64.b64encode(script.encode()).decode()
+def _post(client, settings, upstream_url: str, image: str, script: str):
+    """Sends one request whose script lives in the overlay root.
+
+    The script used to ride in X-Script-64; with header-supplied source removed,
+    each test writes its two-variant script next to the others and names it.
+    """
+    root = Path(settings.script_overlay_dirs)
+    digest = hashlib.sha256(script.encode("utf-8")).hexdigest()[:20]
+    path = root / "test" / f"retry_{digest}@v1.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(script, encoding="utf-8")
     headers = {
         "X-Upstream-Url": upstream_url,
-        "X-Script-64": encoded,
+        "X-Script-Ref": f"test/retry_{digest}@v1",
         "Content-Type": "application/json",
     }
     return client.post(
@@ -147,14 +157,16 @@ def _post(client, upstream_url: str, image: str, script: str):
     )
 
 
-def test_a_recognised_failure_gets_exactly_one_more_attempt(client, upstream, image_host):
+def test_a_recognised_failure_gets_exactly_one_more_attempt(
+    client, settings, upstream, image_host
+):
     """The incident, answered: the first attempt hands the vendor a URL it
     cannot fetch, the second hands it the bytes instead. No option is set --
     this is what an upgraded script does on its own."""
     _Upstream.fail_times = 1
     _Upstream.message = f"The parameter `image` are not valid: {MARKER}{image_host}"
 
-    resp = _post(client, upstream, image_host, _script(answer=True))
+    resp = _post(client, settings, upstream, image_host, _script(answer=True))
 
     assert resp.status_code == 200, resp.text
     assert _Upstream.calls == 2
@@ -165,18 +177,20 @@ def test_a_recognised_failure_gets_exactly_one_more_attempt(client, upstream, im
     assert _ImageHost.hits == 1
 
 
-def test_a_second_failure_is_reported_without_a_third_call(client, upstream, image_host):
+def test_a_second_failure_is_reported_without_a_third_call(
+    client, settings, upstream, image_host
+):
     """Never a loop. The retry is worth one extra call, not a chain of them."""
     _Upstream.fail_times = 99
     _Upstream.message = f"still failing: {MARKER}{image_host}"
 
-    resp = _post(client, upstream, image_host, _script(answer=True))
+    resp = _post(client, settings, upstream, image_host, _script(answer=True))
 
     assert resp.status_code >= 400
     assert _Upstream.calls == 2
 
 
-def test_a_server_error_is_not_offered_at_all(client, upstream, image_host):
+def test_a_server_error_is_not_offered_at_all(client, settings, upstream, image_host):
     """A 5xx does not say the generation never happened, so the engine does not
     even ask the script -- re-sending on an unknown outcome is how a request gets
     billed twice. The script here *would* have answered; it is never consulted."""
@@ -184,7 +198,7 @@ def test_a_server_error_is_not_offered_at_all(client, upstream, image_host):
     _Upstream.status = 503
     _Upstream.message = f"The parameter `image` are not valid: {MARKER}{image_host}"
 
-    resp = _post(client, upstream, image_host, _script(answer=True))
+    resp = _post(client, settings, upstream, image_host, _script(answer=True))
 
     assert resp.status_code >= 400
     assert _Upstream.calls == 1
@@ -192,7 +206,7 @@ def test_a_server_error_is_not_offered_at_all(client, upstream, image_host):
 
 
 def test_a_failure_the_script_does_not_recognise_is_not_retried(
-    client, upstream, image_host
+    client, settings, upstream, image_host
 ):
     """A content refusal and a fetch timeout arrive as the same 400. The script
     declines this one, so the rebuilt request is identical and nothing is sent
@@ -200,20 +214,20 @@ def test_a_failure_the_script_does_not_recognise_is_not_retried(
     _Upstream.fail_times = 1
     _Upstream.message = "The parameter `prompt` is not valid"
 
-    resp = _post(client, upstream, image_host, _script(answer=True))
+    resp = _post(client, settings, upstream, image_host, _script(answer=True))
 
     assert resp.status_code >= 400
     assert _Upstream.calls == 1
     assert _ImageHost.hits == 0
 
 
-def test_a_script_with_no_answer_costs_nothing(client, upstream, image_host):
+def test_a_script_with_no_answer_costs_nothing(client, settings, upstream, image_host):
     """The guard that makes the offer safe for every script, including ones
     pinned to a version from before the mechanism existed."""
     _Upstream.fail_times = 1
     _Upstream.message = f"The parameter `image` are not valid: {MARKER}{image_host}"
 
-    resp = _post(client, upstream, image_host, _script(answer=False))
+    resp = _post(client, settings, upstream, image_host, _script(answer=False))
 
     assert resp.status_code >= 400
     assert _Upstream.calls == 1

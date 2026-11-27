@@ -13,6 +13,7 @@ import base64
 import json
 import threading
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 from typing import ClassVar
 
 import pytest
@@ -108,20 +109,27 @@ def _headers(
     vendor: str,
     path: str = GEMINI_PATH,
     script: str = "google/images@v1",
-    inline: str | None = None,
 ):
-    headers = {
+    return {
         "X-Upstream-Url": vendor + path,
         "X-Auth-Emit": "header:x-goog-api-key",
         "Authorization": "Bearer sk-test",
         "Content-Type": "application/json",
+        "X-Script-Ref": script,
     }
-    if inline is None:
-        headers["X-Script-Ref"] = script
-    else:
-        # The channel contract spells inline newlines as a literal backslash-n.
-        headers["X-Script"] = inline.replace("\n", "\\n")
-    return headers
+
+
+@pytest.fixture(autouse=True)
+def _echo_in_store(settings):
+    """Places ECHO_SCRIPT where X-Script-Ref can resolve it.
+
+    The stand-in used to travel in X-Script; with header-supplied source gone,
+    the same source goes through the overlay root -- which also proves the
+    overlay path the deployment uses for hot fixes.
+    """
+    path = Path(settings.script_overlay_dirs) / "test" / "echo@v1.py"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(ECHO_SCRIPT, encoding="utf-8")
 
 
 def _last() -> dict:
@@ -513,7 +521,7 @@ def test_responses_state_chain_survives_the_rebuild(client, vendor):
 
     first = client.post(
         "/v1/responses",
-        headers=_headers(vendor, "/echo", inline=ECHO_SCRIPT),
+        headers=_headers(vendor, "/echo", "test/echo@v1"),
         json={"model": "m", "input": "one"},
     )
     assert first.status_code == 200, first.text
@@ -523,7 +531,7 @@ def test_responses_state_chain_survives_the_rebuild(client, vendor):
 
     second = client.post(
         "/v1/responses",
-        headers=_headers(vendor, "/echo", inline=ECHO_SCRIPT),
+        headers=_headers(vendor, "/echo", "test/echo@v1"),
         json={"model": "m", "input": "two", "previous_response_id": response_id},
     )
     assert second.status_code == 200, second.text

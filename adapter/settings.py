@@ -26,15 +26,16 @@ class Settings(BaseSettings):
     port: int = 8080
 
     # --- Script source policy ---------------------------------------------
-    # Inline source (X-Script / X-Script-64) is convenient for development but
-    # lets any caller run arbitrary code in-process. Production deployments
-    # should disable it and rely on refs or a sha256 allowlist.
-    allow_inline_script: bool = True
-    allow_remote_script: bool = False
-    # Comma-separated hosts that X-Script-Ref URLs may be fetched from.
-    remote_script_hosts: str = ""
+    # There is exactly one script origin: X-Script-Ref resolved against a
+    # store (overlay roots, then the image-baked script_store). Header-supplied
+    # source (the former X-Script / X-Script-64) and remote http(s) refs were
+    # removed on 2026-11-27: both are "execute code an HTTP caller wrote", and
+    # this service is reachable without authentication -- the 2026-11-10
+    # incident used exactly that path to run a C2 client in the container.
+    # A setting is the wrong shape for this guard; there is nothing to leave on.
+    #
     # Comma-separated sha256 hex digests. Non-empty means allowlist-only mode:
-    # every script, whatever its source, must hash into this set.
+    # every resolved script must hash into this set.
     script_sha256_allowlist: str = ""
     # Directory backing named refs such as vendor_y/mj@v1.3. This is the
     # image-baked store: it always exists, so refs resolve with no host
@@ -49,16 +50,17 @@ class Settings(BaseSettings):
     # unsigned local file must not become a hard gate on a working deployment.
     script_pin_manifest_digests: bool = False
 
-    # Practical ceiling for inline scripts. ASGI servers cap the whole header
-    # block (h11 allows 16 KiB total), so anything larger must use a ref.
-    max_inline_script_bytes: int = 8192
+    # Ceiling for one resolved script. Reached only through a store read, so
+    # this bounds a runaway file in an overlay mount rather than a header.
     max_script_bytes: int = 262144
     script_cache_size: int = 256
 
     # --- Upstream URL policy (X-Upstream-Url is caller-supplied) -----------
     # A full URL from a header is an SSRF vector. Loopback/link-local/private
-    # ranges are refused unless explicitly enabled for local development.
-    upstream_allow_private_network: bool = True
+    # ranges are refused unless explicitly enabled; this used to default to
+    # True, which meant a deployment that never set the key was reachable as a
+    # probe into the cluster. Local development states True explicitly.
+    upstream_allow_private_network: bool = False
     # Comma-separated hosts; empty means any public host is allowed.
     upstream_host_allowlist: str = ""
 
@@ -170,9 +172,6 @@ class Settings(BaseSettings):
     # it per call via ctx.emit(timeout=...), and a cascade further clamps it
     # to whatever is left of the budget.
     upstream_timeout: float = 60.0
-    # Reaching a script over the network (X-Script-Ref) is a fetch, not a
-    # generation, so it gets its own short bound.
-    remote_script_timeout: float = 10.0
     # Cadence and ceiling for async (job-based) upstreams. The ceiling is
     # separate from upstream_timeout because each poll is a fast request and
     # it is their sum that can run long.
@@ -181,9 +180,8 @@ class Settings(BaseSettings):
     #: One poll is a status check, not a generation, so it gets its own short
     #: bound: `poll_timeout_default` is only checked at the top of the loop, and
     #: a single poll allowed to run for `upstream_timeout` could therefore
-    #: overrun the whole job budget by itself. Same reasoning as
-    #: `remote_script_timeout`. A script can still ask for more per call with
-    #: `ctx.emit(timeout=...)`, which wins over this.
+    #: overrun the whole job budget by itself. A script can still ask for more
+    #: per call with `ctx.emit(timeout=...)`, which wins over this.
     poll_request_timeout: float = 10.0
     poll_max_attempts: int = 600
 
@@ -429,12 +427,6 @@ class Settings(BaseSettings):
         roots = [Path(p) for p in self.script_overlay_list]
         roots.append(Path(self.script_ref_dir))
         return tuple(root / "capabilities" for root in roots)
-
-    @property
-    def remote_host_set(self) -> frozenset[str]:
-        return frozenset(
-            h.strip().lower() for h in self.remote_script_hosts.split(",") if h.strip()
-        )
 
     @property
     def upstream_host_set(self) -> frozenset[str]:

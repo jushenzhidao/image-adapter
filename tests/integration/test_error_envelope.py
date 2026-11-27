@@ -68,5 +68,5 @@ def test_docs_route_is_served(client):
     # surface as a FastAPI 422 ahead of channel.py's own error code.
     params = schema["paths"]["/v1/images/generations"]["post"]["parameters"]
     names = {p["name"] for p in params}
-    assert {"X-Upstream-Url", "X-Script"} <= names
+    assert {"X-Upstream-Url", "X-Script-Ref"} <= names
     assert all(p.get("required") is not True for p in params)

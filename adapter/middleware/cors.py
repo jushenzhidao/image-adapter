@@ -15,8 +15,6 @@ CHANNEL_HEADERS = [
     "X-Upstream-Url",
     "X-Upstream-Method",
     "X-Upstream-Proxy",
-    "X-Script",
-    "X-Script-64",
     "X-Script-Ref",
     "X-Script-Sha256",
     "X-Auth-Emit",

@@ -103,7 +103,6 @@ def settings() -> Settings:
     # behaviour under test rather than a test failing visibly.
     return Settings(
         environment="dev",
-        allow_inline_script=True,
         upstream_allow_private_network=True,
         redis_url="",
         minio_endpoint="",

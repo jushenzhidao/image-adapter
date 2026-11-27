@@ -63,19 +63,11 @@ async def channel_contract(
         str | None,
         Header(alias="X-Upstream-Url", description="上游完整端点（必填）"),
     ] = None,
-    x_script: Annotated[
-        str | None,
-        Header(alias="X-Script", description="内联脚本源码，换行写作字面量 \\n"),
-    ] = None,
-    x_script_64: Annotated[
-        str | None,
-        Header(alias="X-Script-64", description="脚本源码的 base64，避开 \\n 转义"),
-    ] = None,
     x_script_ref: Annotated[
         str | None,
         Header(
             alias="X-Script-Ref",
-            description="命名引用 vendor_y/mj@v1.3，或 https URL",
+            description="内置脚本引用，如 google/images@v1、openai/images@v1",
         ),
     ] = None,
     authorization: Annotated[
@@ -141,9 +133,10 @@ async def channel_contract(
 ) -> None:
     """The channel contract expressed as code rather than prose.
 
-    README documents these seventeen headers in a table. Declaring them here means
-    the contract cannot drift from the implementation, and /docs doubles as a
-    test client for it: fill the fields in and send.
+    README documents these headers in a table. Declaring them here means the
+    contract cannot drift from the implementation, and /docs doubles as a
+    test client for it: fill the fields in and send. X-Script and X-Script-64
+    are deliberately absent: header-supplied source is no longer executable.
 
     Nothing is read or validated here -- ``adapter/channel.py`` parses the raw
     request, so failures keep their ``channel_config_error`` code and the
@@ -198,12 +191,6 @@ async def lifespan(app: FastAPI):
             "response_format='url' will not produce a link",
             cfg.storage_backend,
             missing_storage_config(cfg),
-        )
-
-    if cfg.allow_inline_script and cfg.environment != "dev":
-        logger.warning(
-            "Inline scripts are enabled outside dev. Header-supplied source is "
-            "executed in-process; prefer X-Script-Ref with a sha256 allowlist."
         )
 
     # A malformed DEFAULT_CHANNEL_OPTIONS would 400 every request (the value is

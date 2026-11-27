@@ -90,10 +90,12 @@ def check_proxy_url(
     Deliberately not ``check_url``, in three ways that matter:
 
     * the upstream allowlist does not apply -- a proxy is not an upstream --
-      and this header has its own list whose **empty default refuses every
-      value** instead of allowing any. The asymmetry with ``check_url`` is the
-      point: a bad upstream URL reaches an attacker's server with a request,
-      while a bad proxy URL hands it the credential and the whole body.
+      and this header has its own list. That list is a **restriction, not a
+      switch**: empty means "any host" (2026-09-20, the deployment owner's
+      call), while a named value refuses an off-list host before any call.
+      The asymmetry with ``check_url`` is the point: a bad upstream URL reaches
+      an attacker's server with a request, while a bad proxy URL hands it the
+      credential and the whole body.
     * loopback and private hosts are allowed here (``check_url`` refuses them
       unless ``UPSTREAM_ALLOW_PRIVATE_NETWORK`` is on). A bridge listening on
       127.0.0.1 is the deployment this exists for, and the allowlist is what

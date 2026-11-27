@@ -53,7 +53,6 @@ from adapter.settings import Settings
 PROMPT = "a cat wearing a hat"
 IMAGE_URL = "https://refs.example.test/source.png"
 
-INLINE_SOURCE = "def transform(ctx, payload, phase):\n    return dict(payload)\n"
 
 
 class _Request:
@@ -236,13 +235,21 @@ async def test_a_channel_refusal_keeps_the_context_that_was_read(settings, spans
 
 
 async def test_a_script_refusal_keeps_the_context_that_was_read(settings, spans):
-    """Remote refs are off by default, so this needs no network at all."""
+    """An allowlist that names some other digest refuses the built-in script.
+
+    Remote and inline refs are gone, so a deployment-level digest policy is the
+    remaining way a script can be refused *after* the front door -- which is the
+    stage this span has to attribute.
+    """
+    refusing = settings.model_copy(
+        update={"script_sha256_allowlist": "a" * 64}
+    )
     outcome = await _run(
-        settings,
+        refusing,
         {"prompt": PROMPT},
         headers={
             "x-upstream-url": "https://api.example.test/v1/images",
-            "x-script-ref": "https://scripts.example.test/adapter.py",
+            "x-script-ref": "qwen/images@v1",
         },
     )
 
@@ -280,7 +287,7 @@ async def test_a_request_that_clears_the_front_door_opens_no_ingress_span(
             {"prompt": PROMPT},
             headers={
                 "x-upstream-url": f"http://127.0.0.1:{server.server_port}/v1/images",
-                "x-script": INLINE_SOURCE,
+                "x-script-ref": "qwen/images@v1",
             },
             script_cache=_Cache(script),
         )

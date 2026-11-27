@@ -12,13 +12,12 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-import aiohttp
 from starlette.requests import Request
 
 from adapter.api.common import get_request_id, parse_json_body
 from adapter.channel import parse_channel
 from adapter.context import AdapterContext
-from adapter.errors import AdapterError, ScriptSourceError
+from adapter.errors import AdapterError
 from adapter.executor import execute
 from adapter.jsoncodec import JSONResponse
 from adapter.modelmap import resolve as resolve_model
@@ -26,30 +25,6 @@ from adapter.script_source import resolve_source
 from adapter.settings import Settings
 from adapter.stages import execute_staged
 from adapter.trace_attrs import record_ingress_failure
-from adapter.transport import read_capped
-
-
-async def _fetch_remote_script(url: str, settings: Settings) -> str:
-    timeout = aiohttp.ClientTimeout(total=settings.remote_script_timeout)
-    async with aiohttp.ClientSession(timeout=timeout) as session:
-        async with session.get(url) as resp:
-            if resp.status >= 400:
-                raise ScriptSourceError(
-                    f"Script fetch failed with status {resp.status}",
-                    code="script_fetch_failed",
-                )
-            # Capped while reading: the size limit used to be applied only
-            # after the entire body had already been buffered.
-            raw = await read_capped(
-                resp,
-                settings.max_script_bytes,
-                lambda detail: ScriptSourceError(detail, code="script_too_large"),
-                label="Remote script",
-            )
-    try:
-        return raw.decode("utf-8")
-    except UnicodeDecodeError:
-        raise ScriptSourceError("Remote script must be UTF-8 text") from None
 
 
 @dataclass
@@ -132,14 +107,10 @@ async def adapt(
         # the place to record a type.
         requested_model = requested_model if isinstance(requested_model, str) else None
 
-        async def fetch(url: str) -> str:
-            return await _fetch_remote_script(url, settings)
-
         stage = "script"
         source = await resolve_source(
             channel,
             settings,
-            fetch=fetch,
             store=getattr(request.app.state, "script_store", None),
         )
         script = request.app.state.script_cache.load(source)

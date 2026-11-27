@@ -7,6 +7,9 @@ wiring needed.
 
 from __future__ import annotations
 
+import hashlib
+from pathlib import Path
+
 import pytest
 from starlette.testclient import TestClient
 
@@ -15,16 +18,23 @@ from adapter.storage import StoredObject
 
 
 @pytest.fixture
-def settings() -> Settings:
+def settings(tmp_path) -> Settings:
     # Every field that can redirect the suite away from CI's shape is stated
     # explicitly. Settings reads .env, so a developer with STORAGE_BACKEND=fal
     # exported -- or a deployment-level proxy (UPSTREAM_PROXY_DEFAULT) or a
     # Logfire token living in .env -- would otherwise run the whole suite
     # against a different backend, through a proxy, or exporting real
     # telemetry (and paying its flush timeout on every teardown).
+    #
+    # The overlay root is per-test scratch space: source no longer travels in a
+    # header, so a test that wants a particular script writes it there and
+    # sends the ref. It also exercises the same overlay path a deployment uses
+    # to hot-fix a script without rebuilding the image.
+    overlay = tmp_path / "script_overlay"
+    overlay.mkdir()
     return Settings(
         environment="dev",
-        allow_inline_script=True,
+        script_overlay_dirs=str(overlay),
         upstream_allow_private_network=True,
         redis_url="",
         storage_backend="minio",
@@ -88,13 +98,26 @@ def storage(client):
 
 
 @pytest.fixture
-def channel_headers():
-    """Builds the per-request channel config New API would send."""
+def channel_headers(settings):
+    """Builds the per-request channel config New API would send.
+
+    The script argument is still the source itself -- that is what a test has
+    in hand -- but it is written into the overlay root and the request carries
+    only ``X-Script-Ref``. Deriving the filename from the digest keeps one file
+    per distinct script, so a test that sends the same source twice resolves
+    the same ref and the same digest, exactly as the header form used to.
+    """
+    root = Path(settings.script_overlay_dirs)
 
     def _build(script: str, upstream_url: str, **extra: str) -> dict[str, str]:
+        digest = hashlib.sha256(script.encode("utf-8")).hexdigest()
+        name = f"s{digest[:20]}"
+        path = root / "test" / f"{name}@v1.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(script, encoding="utf-8")
         headers = {
             "X-Upstream-Url": upstream_url,
-            "X-Script": script.replace("\n", "\\n"),
+            "X-Script-Ref": f"test/{name}@v1",
             "Content-Type": "application/json",
         }
         headers.update(extra)

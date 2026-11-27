@@ -184,7 +184,15 @@ async def test_the_outbound_call_really_goes_through_the_proxy() -> None:
             "x-script-ref": "qwen/images@v1",
             "x-upstream-proxy": f"http://127.0.0.1:{port}",
         }
-        channel = parse_channel(headers, _settings(upstream_proxy_allowlist="127.0.0.1"))
+        channel = parse_channel(
+            headers,
+            _settings(
+                upstream_proxy_allowlist="127.0.0.1",
+                # This test is the local hop itself: both addresses are loopback,
+                # which the SSRF guard now refuses by default.
+                upstream_allow_private_network=True,
+            ),
+        )
         url, method, kwargs = build_request(channel, RequestPlan(), {"prompt": "a cat"}, None)
 
         async with aiohttp.ClientSession() as session:
